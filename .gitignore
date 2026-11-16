@@ -39,3 +39,13 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# student roster / personal data — never commit (public repo)
+students.txt
+*.xlsx
+*.csv
+
+# firebase
+.firebase/
+firebase-debug.log
+firestore-debug.log
