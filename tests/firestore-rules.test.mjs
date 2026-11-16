@@ -171,3 +171,11 @@ test("admin: full management access", async () => {
   await assertSucceeds(getDoc(doc(db, "admins", "uid-admin")));
   await assertFails(setDoc(doc(db, "settings", "grading"), { midtermOpen: true, finalOpen: true, evil: 1 }));
 });
+test("admin: roster IDs must be uppercase and consistent", async () => {
+  const db = ctx.admin();
+  await assertFails(setDoc(doc(db, "students", "b11200003"), { id: "b11200003", studentId: "b11200003", name: "Carol" }));
+  await assertFails(setDoc(doc(db, "students", "B11200003"), { id: "B11200003", studentId: "B11200004", name: "Carol" }));
+  await assertFails(setDoc(doc(db, "students", "B11200003"), { id: "B11200003", studentId: "B11200003", name: "" }));
+  await assertFails(setDoc(doc(db, "students", "B 1120"), { id: "B 1120", studentId: "B 1120", name: "Carol" }));
+  await assertSucceeds(setDoc(doc(db, "students", "B11200003"), { id: "B11200003", studentId: "B11200003", name: "Carol", className: "A" }));
+});
