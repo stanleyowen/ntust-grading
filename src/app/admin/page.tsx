@@ -15,6 +15,7 @@ import {
   onSnapshot,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { normalizeStudentId } from "@/lib/utils";
 import { Student, GradeSubmission, GradingSettings } from "@/lib/types";
 import {
   Users,
@@ -205,9 +206,13 @@ export default function AdminPage() {
       setAddError("請填寫姓名與學號。");
       return;
     }
+    const id = normalizeStudentId(newStudentId);
+    if (!id) {
+      setAddError("學號格式錯誤（只能包含英文字母與數字）。");
+      return;
+    }
     setAdding(true);
     try {
-      const id = newStudentId.trim();
       const data: Student = { id, studentId: id, name: newName.trim() };
       await setDoc(doc(db, "students", id), data);
       setNewName("");
@@ -241,7 +246,12 @@ export default function AdminPage() {
         setAddError(`格式錯誤：「${line}」（應為：學號 姓名）`);
         return;
       }
-      parsed.push({ id: parts[0], name: parts.slice(1).join(" ") });
+      const id = normalizeStudentId(parts[0]);
+      if (!id) {
+        setAddError(`學號格式錯誤：「${parts[0]}」（只能包含英文字母與數字）`);
+        return;
+      }
+      parsed.push({ id, name: parts.slice(1).join(" ") });
     }
 
     for (const { id, name } of parsed) {

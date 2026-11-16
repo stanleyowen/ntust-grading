@@ -7,6 +7,14 @@ export function cn(...inputs: ClassValue[]) {
 
 export const NTUST_STUDENT_EMAIL = /^[a-z0-9]+@mail\.ntust\.edu\.tw$/;
 
+/** Roster IDs must be uppercase so they match the ID derived from the login email. */
+export const STUDENT_ID = /^[A-Z0-9]+$/;
+
+export function normalizeStudentId(raw: string): string | null {
+  const id = raw.trim().toUpperCase();
+  return STUDENT_ID.test(id) ? id : null;
+}
+
 export function toStudentEmail(studentId: string): string {
   return `${studentId.toLowerCase()}@mail.ntust.edu.tw`;
 }
