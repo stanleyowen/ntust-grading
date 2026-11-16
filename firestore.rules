@@ -143,7 +143,15 @@ service cloud.firestore {
                  || (isNtustAccount() && studentId == myStudentId())
                  || isRosterStudent();
       allow list: if isAdmin() || isRosterStudent();
-      allow write: if isAdmin();
+      // Roster IDs must be uppercase alphanumerics so they match myStudentId();
+      // a lowercase ID would silently lock that student out.
+      allow create, update: if isAdmin()
+                            && studentId.matches('^[A-Z0-9]+$')
+                            && request.resource.data.studentId == studentId
+                            && request.resource.data.name is string
+                            && request.resource.data.name.size() > 0
+                            && request.resource.data.name.size() <= 100;
+      allow delete: if isAdmin();
     }
 
     match /students_auth/{uid} {
