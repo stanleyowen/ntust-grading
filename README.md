@@ -17,7 +17,7 @@ A peer grading system for NTUST built with **Next.js**, **Firebase**, and **Tail
 
 1. Go to [Firebase Console](https://console.firebase.google.com/) → create a new project
 2. Enable **Authentication → Email/Password**
-3. Enable **Firestore Database** (test mode is fine for development)
+3. Enable **Firestore Database** in **production mode** (never test mode: the database is reachable directly with the public web API key)
 4. Create a **Web App** and copy the config
 
 ### 2. Environment Variables
@@ -30,12 +30,11 @@ Fill in the Firebase config values in `.env.local`.
 
 ### 3. Create the Admin/Teacher Accounts
 
-Admin emails are hardcoded in the app (`tswu@mail.ntust.edu.tw` and `me@stanleyowen.com`). Admins self-register through the app:
+1. Each teacher registers at `/register` with their teacher email (the allowed addresses are in `src/contexts/AuthContext.tsx`)
+2. In the Firebase console → **Authentication → Users**, copy the teacher's **User UID**
+3. In **Firestore**, create a document `admins/<that UID>` (any content, e.g. `{ email: "..." }`)
 
-1. Go to `/register`
-2. Enter the admin email and choose a password
-3. The app recognises the email and creates the account — no student list check needed
-4. Admins log in at `/login` with their full email address
+Admin rights come **only** from `admins/{uid}`, never from the email address. Email/password sign-up does not prove mailbox ownership, so an email-based check would let whoever registers an admin address first become admin.
 
 ### 4. Add Students (Admin Panel)
 
@@ -48,42 +47,21 @@ Students then go to `/register`, enter their NTUST email (`學號@mail.ntust.edu
 
 ### 5. Firestore Security Rules
 
+The app has no backend, so [`firestore.rules`](firestore.rules) is the **only** security boundary. Every client-side check can be bypassed. Deploy the rules whenever they change:
+
+```bash
+npx firebase-tools login
+npx firebase-tools deploy --only firestore:rules --project <your-project-id>
 ```
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function isAdmin() {
-      return request.auth != null
-          && (request.auth.token.email == "tswu@mail.ntust.edu.tw"
-           || request.auth.token.email == "me@stanleyowen.com");
-    }
-    function isStageOpen(stage) {
-      let s = get(/databases/$(database)/documents/settings/grading).data;
-      return (stage == 'midterm' && s.midtermOpen == true)
-          || (stage == 'final'   && s.finalOpen   == true);
-    }
-    match /settings/grading {
-      allow read: if request.auth != null;
-      allow write: if isAdmin();
-    }
-    match /students/{studentId} {
-      allow read: if request.auth != null;
-      allow write: if isAdmin();
-    }
-    match /students_auth/{uid} {
-      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
-      allow create, update: if request.auth != null && request.auth.uid == uid;
-    }
-    match /grades/{gradeId} {
-      allow create: if request.auth != null
-                    && isStageOpen(request.resource.data.stage);
-      allow read: if isAdmin();
-    }
-    match /adjustments/{docId} {
-      allow read, write: if isAdmin();
-    }
-  }
-}
+
+The rules enforce: roster-only registration bound to the account email, one grade per grader/target/stage, the grader's ID taken from the auth token, score ranges and totals, stage open/closed, and admin-only access to grades and the roster.
+
+To require email verification, set `requireVerifiedEmail()` to `true` in `firestore.rules`.
+
+Run the rules regression tests (Firestore emulator, needs Java 17+) before every deploy:
+
+```bash
+npm run test:rules
 ```
 
 ---
