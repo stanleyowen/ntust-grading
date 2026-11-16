@@ -1,0 +1,196 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NTUST peer-grading — Firestore security rules
+//
+// This app has no backend: these rules are the ONLY security boundary. Anything
+// the React code checks (roster approval, score ranges, one grade per target,
+// admin routing) can be bypassed by calling Firestore directly with the public
+// web API key, so every invariant that matters is enforced here.
+//
+// Deploy:  npx firebase-tools deploy --only firestore:rules
+// ─────────────────────────────────────────────────────────────────────────────
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Identity helpers ────────────────────────────────────────────────────
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Admins are listed by UID in /admins/{uid} (created by hand in the Firebase
+    // console). Email-based admin checks are unsafe here: email/password sign-up
+    // does not prove mailbox ownership, so whoever registers an admin address
+    // first would become admin.
+    function isAdmin() {
+      return signedIn()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Set to true to require students to click the Firebase verification link
+    // before they can read the roster or grade. Leaving it false means someone
+    // can register a roster student's NTUST address before the real student
+    // does and grade as them.
+    function requireVerifiedEmail() {
+      return false;
+    }
+
+    // Signed in with an address of the form <studentId>@mail.ntust.edu.tw.
+    function isNtustAccount() {
+      return signedIn()
+          && request.auth.token.email is string
+          && request.auth.token.email.lower()
+               .matches('^[a-z0-9]+@mail[.]ntust[.]edu[.]tw$');
+    }
+
+    function emailOk() {
+      return !requireVerifiedEmail() || request.auth.token.email_verified == true;
+    }
+
+    // Student ID derived from the auth token, never from client-written data.
+    function myStudentId() {
+      return request.auth.token.email.lower().split('@')[0].upper();
+    }
+
+    function rosterPath(id) {
+      return /databases/$(database)/documents/students/$(id);
+    }
+
+    function onRoster(id) {
+      return exists(rosterPath(id));
+    }
+
+    function rosterName(id) {
+      return get(rosterPath(id)).data.name;
+    }
+
+    // An NTUST account whose student ID the teacher has put on the roster.
+    function isRosterStudent() {
+      return isNtustAccount() && emailOk() && onRoster(myStudentId());
+    }
+
+    // ── Grading helpers ─────────────────────────────────────────────────────
+
+    function isStageOpen(stage) {
+      let s = get(/databases/$(database)/documents/settings/grading).data;
+      return (stage == 'midterm' && s.get('midtermOpen', false) == true)
+          || (stage == 'final'   && s.get('finalOpen',   false) == true);
+    }
+
+    function validScore(v, max) {
+      return v is int && v >= 0 && v <= max;
+    }
+
+    function validScores(s) {
+      return s is map
+          && s.keys().hasOnly(['topicMastery', 'contentRichness', 'narrativeSkill',
+                               'presentationSkill', 'teamwork'])
+          && s.keys().hasAll(['topicMastery', 'contentRichness', 'narrativeSkill',
+                              'presentationSkill', 'teamwork'])
+          && validScore(s.topicMastery, 30)
+          && validScore(s.contentRichness, 30)
+          && validScore(s.narrativeSkill, 20)
+          && validScore(s.presentationSkill, 10)
+          && validScore(s.teamwork, 10);
+    }
+
+    // Full validation of a grade document written by a student.
+    function validGrade(d) {
+      return d.keys().hasOnly(['stage', 'graderId', 'graderName', 'targetId',
+                               'targetName', 'scores', 'total', 'comment',
+                               'submittedAt'])
+          && d.keys().hasAll(['stage', 'graderId', 'graderName', 'targetId',
+                              'targetName', 'scores', 'total', 'comment',
+                              'submittedAt'])
+          && d.stage in ['midterm', 'final']
+          && isStageOpen(d.stage)
+          && d.graderId == myStudentId()
+          && d.graderName == rosterName(myStudentId())
+          && d.targetId is string
+          && onRoster(d.targetId)
+          && d.targetName == rosterName(d.targetId)
+          && validScores(d.scores)
+          && d.total == d.scores.topicMastery + d.scores.contentRichness
+                        + d.scores.narrativeSkill + d.scores.presentationSkill
+                        + d.scores.teamwork
+          && d.comment is string
+          && d.comment.size() <= 2000
+          && d.submittedAt == request.time;
+    }
+
+    // ── Collections ─────────────────────────────────────────────────────────
+
+    match /admins/{uid} {
+      // A user may check whether they themselves are an admin. Managed only
+      // from the Firebase console / Admin SDK.
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    match /settings/grading {
+      allow read: if signedIn();
+      allow write: if isAdmin()
+                   && request.resource.data.keys().hasOnly(['midtermOpen', 'finalOpen'])
+                   && request.resource.data.midtermOpen is bool
+                   && request.resource.data.finalOpen is bool;
+    }
+
+    match /students/{studentId} {
+      // A student may look up their own roster entry (needed during sign-up);
+      // the full roster (real names + IDs) is visible only to roster students.
+      allow get: if isAdmin()
+                 || (isNtustAccount() && studentId == myStudentId())
+                 || isRosterStudent();
+      allow list: if isAdmin() || isRosterStudent();
+      allow write: if isAdmin();
+    }
+
+    match /students_auth/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      // The profile is bound to the auth token: studentId comes from the email,
+      // the name from the roster. It cannot be edited afterwards.
+      allow create: if isNtustAccount()
+                    && request.auth.uid == uid
+                    && onRoster(myStudentId())
+                    && request.resource.data.keys().hasOnly(['studentId', 'name', 'uid', 'registeredAt'])
+                    && request.resource.data.studentId == myStudentId()
+                    && request.resource.data.name == rosterName(myStudentId())
+                    && request.resource.data.uid == uid
+                    && request.resource.data.registeredAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    match /grades/{gradeId} {
+      // Students can see only grades they wrote. Queries must therefore filter
+      // on graderId == <own student ID>.
+      allow read: if isAdmin()
+                  || (isRosterStudent() && resource.data.graderId == myStudentId());
+
+      // New grades use the deterministic ID "<stage>_<graderId>_<targetId>",
+      // which caps each student at one grade per target per stage.
+      allow create: if isRosterStudent()
+                    && validGrade(request.resource.data)
+                    && gradeId == request.resource.data.stage + '_'
+                                  + myStudentId() + '_'
+                                  + request.resource.data.targetId;
+
+      // Editing your own grade while the stage is open. Stage and target are
+      // fixed. This also covers legacy grades created with random IDs.
+      allow update: if isRosterStudent()
+                    && resource.data.graderId == myStudentId()
+                    && request.resource.data.stage == resource.data.stage
+                    && request.resource.data.targetId == resource.data.targetId
+                    && validGrade(request.resource.data);
+
+      allow delete: if isAdmin();
+    }
+
+    match /adjustments/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Everything else is denied by default.
+  }
+}
