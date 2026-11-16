@@ -110,7 +110,18 @@ export default function AdminPage() {
       const loadDocs = forceServer ? getDocsFromServer : getDocs;
       const q = query(collection(db, "grades"), orderBy("submittedAt", "desc"));
       const snap = await loadDocs(q);
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as GradeSubmission);
+      // One grade per (stage, grader, target): keep the most recent. Older
+      // data may hold duplicates (pre-rules abuse or the old query-then-add
+      // race), which would otherwise skew the averages.
+      const seen = new Set<string>();
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as GradeSubmission)
+        .filter((g) => {
+          const key = `${g.stage}_${g.graderId}_${g.targetId}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
     },
     [],
   );
