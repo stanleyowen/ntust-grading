@@ -30,9 +30,9 @@ Fill in the Firebase config values in `.env.local`.
 
 ### 3. Create the Admin/Teacher Accounts
 
-1. Each teacher registers at `/register` with their teacher email (the allowed addresses are in `src/contexts/AuthContext.tsx`)
-2. In the Firebase console → **Authentication → Users**, copy the teacher's **User UID**
-3. In **Firestore**, create a document `admins/<that UID>` (any content, e.g. `{ email: "..." }`)
+1. Create the teacher's account yourself in the Firebase console → **Authentication → Users → Add user**, and give the teacher the password (they can change it via "forgot password"). Do **not** rely on the teacher self-registering: email ownership is not verified, so anyone who registers the teacher's address first would own that account.
+2. If the account already existed, confirm with the teacher that they created it (and when) before trusting its UID; if in doubt, delete it and recreate it as in step 1.
+3. Copy the account's **User UID** and create a Firestore document `admins/<that UID>` (any content, e.g. `{ email: "..." }`)
 
 Admin rights come **only** from `admins/{uid}`, never from the email address. Email/password sign-up does not prove mailbox ownership, so an email-based check would let whoever registers an admin address first become admin.
 
