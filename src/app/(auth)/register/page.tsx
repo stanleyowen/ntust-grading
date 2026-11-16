@@ -26,8 +26,8 @@ export default function RegisterPage() {
       setError("請填寫所有必填欄位。");
       return;
     }
-    if (password.length < 6) {
-      setError("密碼至少需要 6 個字元。");
+    if (password.length < 8) {
+      setError("密碼至少需要 8 個字元。");
       return;
     }
     if (password !== confirm) {
@@ -82,7 +82,7 @@ export default function RegisterPage() {
             <input
               className="input-base"
               type="password"
-              placeholder="至少 6 個字元"
+              placeholder="至少 8 個字元"
               value={form.password}
               onChange={(e) => update("password", e.target.value)}
               autoComplete="new-password"
