@@ -7,7 +7,6 @@ import {
   query,
   getDocs,
   getDoc,
-  addDoc,
   setDoc,
   serverTimestamp,
   where,
@@ -16,7 +15,11 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { Student, GradeSubmission, GradingSettings } from "@/lib/types";
+import { studentIdFromEmail } from "@/lib/utils";
 import { CheckCircle, ChevronDown, Lock } from "lucide-react";
+
+// Must match the limit in firestore.rules.
+const MAX_COMMENT_LENGTH = 2000;
 
 const STAGES = [
   { value: "midterm", label: "期中報告" },
@@ -72,7 +75,10 @@ const defaultScores: Record<ScoreKey, string> = {
 };
 
 export default function GradePage() {
-  const { student } = useAuth();
+  const { user } = useAuth();
+  // Identity comes from the auth token (what firestore.rules enforces), not
+  // from the client-written students_auth profile.
+  const myId = studentIdFromEmail(user?.email);
   const [students, setStudents] = useState<Student[]>([]);
   const [stage, setStage] = useState<"midterm" | "final">("midterm");
   const [targetId, setTargetId] = useState("");
@@ -105,28 +111,43 @@ export default function GradePage() {
   // Load student list (including self)
   useEffect(() => {
     async function load() {
-      const snap = await getDocs(collection(db, "students"));
-      const list: Student[] = snap.docs.map((d) => d.data() as Student);
-      setStudents(list.sort((a, b) => a.studentId.localeCompare(b.studentId)));
+      try {
+        const snap = await getDocs(collection(db, "students"));
+        const list: Student[] = snap.docs.map((d) => d.data() as Student);
+        setStudents(
+          list.sort((a, b) => a.studentId.localeCompare(b.studentId)),
+        );
+      } catch (err) {
+        console.error("Failed to load student list:", err);
+        setError("無法載入學生名單，請確認您的帳號在核准名單中。");
+      }
     }
     load();
-  }, [student]);
+  }, [myId]);
 
   // Check if already graded this target for this stage and load existing grade
   useEffect(() => {
     async function check() {
-      if (!targetId || !student) {
+      if (!targetId || !myId) {
         setAlreadyGraded(false);
         setExistingGradeId(null);
         return;
       }
+      // Rules only allow reading your own grades, so the graderId filter is
+      // required. This also finds legacy grades stored under random IDs.
       const q = query(
         collection(db, "grades"),
-        where("graderId", "==", student.studentId),
+        where("graderId", "==", myId),
         where("targetId", "==", targetId),
         where("stage", "==", stage),
       );
-      const snap = await getDocs(q);
+      let snap;
+      try {
+        snap = await getDocs(q);
+      } catch (err) {
+        console.error("Failed to load existing grade:", err);
+        return;
+      }
       
       if (!snap.empty) {
         setAlreadyGraded(true);
@@ -152,7 +173,7 @@ export default function GradePage() {
       }
     }
     check();
-  }, [targetId, stage, student]);
+  }, [targetId, stage, myId]);
 
   function setScore(key: ScoreKey, value: string) {
     setScores((prev) => ({ ...prev, [key]: value }));
@@ -164,11 +185,13 @@ export default function GradePage() {
       if (raw === "" || raw === undefined)
         return `請填寫「${field.label}」分數。`;
       const num = Number(raw);
-      if (isNaN(num) || num < 0 || num > field.max) {
-        return `「${field.label}」分數必須在 0 ~ ${field.max} 之間。`;
+      if (!Number.isInteger(num) || num < 0 || num > field.max) {
+        return `「${field.label}」分數必須是 0 ~ ${field.max} 之間的整數。`;
       }
     }
     if (!targetId) return "請選擇評分對象。";
+    if (comment.trim().length > MAX_COMMENT_LENGTH)
+      return `建議或訊息不可超過 ${MAX_COMMENT_LENGTH} 字。`;
     return "";
   }
 
@@ -185,7 +208,12 @@ export default function GradePage() {
       return;
     }
 
-    if (!student) return;
+    const me = students.find((s) => s.studentId === myId);
+    const target = students.find((s) => s.studentId === targetId);
+    if (!myId || !me || !target) {
+      setError("您的帳號不在核准名單中，或評分對象無效。");
+      return;
+    }
 
     // Double-check stage is still open (client-side guard before Firestore write)
     const freshSnap = await getDoc(doc(db, "settings", "grading"));
@@ -199,7 +227,6 @@ export default function GradePage() {
       }
     }
 
-    const target = students.find((s) => s.studentId === targetId)!;
     const numScores = Object.fromEntries(
       SCORE_FIELDS.map((f) => [f.key, Number(scores[f.key])]),
     ) as Record<ScoreKey, number>;
@@ -207,8 +234,8 @@ export default function GradePage() {
 
     const submission: Omit<GradeSubmission, "id"> = {
       stage,
-      graderId: student.studentId,
-      graderName: student.name,
+      graderId: myId,
+      graderName: me.name,
       targetId,
       targetName: target.name,
       scores: numScores,
@@ -222,7 +249,7 @@ export default function GradePage() {
       // Double-check for existing grade at submit time to prevent race conditions
       const existingGradeQuery = query(
         collection(db, "grades"),
-        where("graderId", "==", student.studentId),
+        where("graderId", "==", myId),
         where("targetId", "==", targetId),
         where("stage", "==", stage),
       );
@@ -237,8 +264,9 @@ export default function GradePage() {
         });
         setWasUpdate(true);
       } else {
-        // Create new grade
-        await addDoc(collection(db, "grades"), {
+        // Create new grade. The deterministic ID is required by
+        // firestore.rules and caps it at one grade per grader/target/stage.
+        await setDoc(doc(db, "grades", `${stage}_${myId}_${targetId}`), {
           ...submission,
           submittedAt: serverTimestamp(),
         });
@@ -456,6 +484,7 @@ export default function GradePage() {
             rows={4}
             placeholder="輸入您的建議或訊息..."
             value={comment}
+            maxLength={MAX_COMMENT_LENGTH}
             onChange={(e) => setComment(e.target.value)}
           />
         </div>
