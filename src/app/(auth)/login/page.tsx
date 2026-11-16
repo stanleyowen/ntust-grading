@@ -7,7 +7,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { LogIn } from "lucide-react";
 
 export default function LoginPage() {
-  const { login, isAdmin } = useAuth();
+  const { login } = useAuth();
   const router = useRouter();
   const [studentId, setStudentId] = useState("");
   const [password, setPassword] = useState("");
@@ -24,7 +24,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       await login(studentId.trim(), password);
-      router.replace(isAdmin ? "/admin" : "/grade");
+      router.replace("/"); // root redirects to /grade or /admin once the role is known
     } catch {
       setError("學號或密碼錯誤，請再試一次。");
     } finally {

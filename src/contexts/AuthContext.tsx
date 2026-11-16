@@ -24,8 +24,11 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 import { Student } from "@/lib/types";
-import { toStudentEmail } from "@/lib/utils";
+import { studentIdFromEmail, toStudentEmail } from "@/lib/utils";
 
+// Teacher addresses that may register without an NTUST student address. This
+// does NOT grant admin rights: admins are the UIDs listed in /admins/{uid},
+// which firestore.rules checks (see README).
 const ADMIN_EMAILS = ["tswu@mail.ntust.edu.tw", "me@stanleyowen.com"];
 
 interface AuthContextType {
@@ -45,29 +48,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [student, setStudent] = useState<Student | null>(null);
   const [loading, setLoading] = useState(true);
-
-  const isAdmin = !!user && ADMIN_EMAILS.includes(user.email ?? "");
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setLoading(true);
       setUser(firebaseUser);
-      if (firebaseUser && !isAdminUser(firebaseUser)) {
-        // Load student profile
-        const snap = await getDoc(doc(db, "students_auth", firebaseUser.uid));
-        if (snap.exists()) {
-          setStudent(snap.data() as Student);
+      let admin = false;
+      let profile: Student | null = null;
+      if (firebaseUser) {
+        try {
+          // UI-only hint; firestore.rules enforces the same /admins/{uid} check.
+          const adminSnap = await getDoc(doc(db, "admins", firebaseUser.uid));
+          admin = adminSnap.exists();
+          if (!admin) {
+            const snap = await getDoc(
+              doc(db, "students_auth", firebaseUser.uid),
+            );
+            if (snap.exists()) profile = snap.data() as Student;
+          }
+        } catch (err) {
+          console.error("Failed to load user profile:", err);
         }
-      } else {
-        setStudent(null);
       }
+      setIsAdmin(admin);
+      setStudent(profile);
       setLoading(false);
     });
     return unsubscribe;
   }, []);
-
-  function isAdminUser(u: User) {
-    return ADMIN_EMAILS.includes(u.email ?? "");
-  }
 
   async function login(input: string, password: string) {
     // Full email → use directly; student ID only → append NTUST domain
@@ -91,9 +100,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
     }
 
-    const studentId = normalizedEmail
-      .replace("@mail.ntust.edu.tw", "")
-      .toUpperCase();
+    const studentId = studentIdFromEmail(normalizedEmail);
+    if (!studentId) {
+      throw new Error("學號格式不正確，請使用 學號@mail.ntust.edu.tw。");
+    }
 
     // Create the Firebase account first so the user is authenticated
     // before any Firestore reads/writes (rules require request.auth != null).
@@ -128,8 +138,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const approvedStudent = approvedSnap.data() as Student;
 
-      // Write only to students_auth/{uid} — allowed by existing rules:
-      // "allow read, create, update: if request.auth != null && request.auth.uid == uid"
+      // firestore.rules only accepts this profile if studentId matches the
+      // account email and name matches the roster entry.
       await setDoc(doc(db, "students_auth", uid), {
         studentId,
         name: approvedStudent.name,
@@ -152,6 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function logout() {
     await signOut(auth);
     setStudent(null);
+    setIsAdmin(false);
   }
 
   async function sendPasswordReset(input: string) {
